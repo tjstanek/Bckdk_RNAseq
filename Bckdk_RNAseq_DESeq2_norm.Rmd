@@ -1,0 +1,1102 @@
+---
+title: "RNAseq_DESeq_norm"
+author: "Tim Stanek"
+date: "6/26/2021"
+output: html_document
+---
+
+```{r}
+## Import libraries
+library(tidyverse)
+library(RColorBrewer)
+library(stats)
+library(gapminder)
+library(ggrepel)
+```
+
+```{r}
+contraster <- function(dds,    # should contain colData and design
+                       group1, # list of character vectors each with 2 or more items 
+                       group2, # list of character vectors each with 2 or more items
+                       weighted = F
+){
+  
+  
+  mod_mat <- model.matrix(design(dds), colData(dds))
+  
+  grp1_rows <- list()
+  grp2_rows <- list()
+  
+  
+  for(i in 1:length(group1)){
+    
+    grp1_rows[[i]] <- colData(dds)[[group1[[i]][1]]] %in% group1[[i]][2:length(group1[[i]])]
+    
+  }
+  
+  
+  for(i in 1:length(group2)){
+    
+    grp2_rows[[i]] <- colData(dds)[[group2[[i]][1]]] %in% group2[[i]][2:length(group2[[i]])]
+    
+  }
+  
+  grp1_rows <- Reduce(function(x, y) x & y, grp1_rows)
+  grp2_rows <- Reduce(function(x, y) x & y, grp2_rows)
+  
+  mod_mat1 <- mod_mat[grp1_rows, ,drop=F]
+  mod_mat2 <- mod_mat[grp2_rows, ,drop=F]
+  
+  if(!weighted){
+    
+    mod_mat1 <- mod_mat1[!duplicated(mod_mat1),,drop=F]
+    mod_mat2 <- mod_mat2[!duplicated(mod_mat2),,drop=F]
+    
+  }
+  
+  return(colMeans(mod_mat1)-colMeans(mod_mat2))
+  
+  
+}
+```
+
+# R Script to rlog-transform htseq-counts
+```{r}
+directory <- "counts_Bckdk/"
+
+sampleFiles <- grep(".tsv",list.files(directory),value=TRUE)
+sampleName <- c("Testis-7651-KO","Muscle-7654-WT","Muscle-7696-WT","Muscle-7697-KO","Muscle-7699-WT",
+                     "Muscle-7823-KO","Muscle-7651-KO","Testis-7652-KO","Testis-7654-WT","Testis-7696-WT",
+                     "Testis-7697-KO","Testis-7699-WT")
+sampleCondition <- c("KO","WT","WT","KO","WT",
+                     "KO","KO","KO","WT","WT",
+                     "KO","WT")
+sampleTissue <- c("Testis","Muscle","Muscle","Muscle","Muscle",
+                     "Muscle","Muscle","Testis","Testis","Testis",
+                     "Testis","Testis")
+sampleTable <- data.frame(name = sampleName,
+                          fileName = sampleFiles,
+                          condition = sampleCondition,
+                          tissue = sampleTissue)
+sampleTable$condition <- factor(sampleTable$condition)
+
+library("DESeq2")
+ddsHTSeq <- DESeqDataSetFromHTSeqCount(sampleTable = sampleTable,
+                                       directory = directory,
+                                       design= ~ condition + tissue + condition:tissue)
+ddsHTSeq <- DESeq(ddsHTSeq)
+
+#Convert Ensembl IDs to Gene Symbols
+musGS <- read.table("GRCm38.t2g.txt", header = FALSE, stringsAsFactors = FALSE)
+musGS.headers <- c("transcript","gene","gene_symbol")
+colnames(musGS) <- musGS.headers
+musGS <- musGS[,2:3] %>% unique() # Example data frame
+musGS$gene <- sub("\\..*", "", musGS$gene)
+
+#Results by genotype - Muscle
+res1 <- results(ddsHTSeq,
+                contrast = contraster(ddsHTSeq,
+                                      group1 = list(c("condition", "KO"), c("tissue", "Muscle")),
+                                      group2 = list(c("condition", "WT"), c("tissue", "Muscle"))))
+res1 <- res1 %>%
+  data.frame() %>%
+  rownames_to_column(var="gene") %>% 
+  filter(gene != "ENSMUSGNeoR") %>% 
+  as_tibble()
+res1 <- res1 %>% 
+  mutate(threshold_OE = padj < 0.05 & abs(log2FoldChange) >= 0.58)
+
+## Add all the gene symbols as a column from the grch38 table using bind_cols()
+res1 <- bind_cols(res1, symbol=musGS$gene_symbol[match(res1$gene, musGS$gene)])
+
+## Create an empty column to indicate which genes to label
+res1 <- res1 %>% mutate(genelabels = "")
+
+## Sort by padj values 
+res1 <- res1 %>% arrange(padj)
+
+## Populate the genelabels column with contents of the gene symbols column for the first 10 rows, i.e. the top 10 most significantly expressed genes
+res1$genelabels[1:10] <- as.character(res1$symbol[1:10])
+
+ggplot(res1, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE)) +
+    geom_text_repel(aes(label = ifelse(gene=="ENSMUSG00000030802","Bckdk",""))) +
+    ggtitle("Muscle") +
+    xlab("log2 fold change") + 
+    ylab("-log10 adjusted p-value") +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)))
+ggsave(ggplot(res1, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE), size = 0.5) +
+    geom_text_repel(aes(label = ifelse(gene=="ENSMUSG00000030802","Bckdk",""))) +
+    ggtitle("Muscle") +
+    xlab("log2 fold change (KO/WT)") + 
+    ylab("-log10 adjusted p-value") +
+  ylim(0,180) +
+  xlim(-8,8) +
+    scale_color_manual(values = c("black","red")) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank()), filename = "BckdkGT_RNAseq_DEG_Muscle_volcano1.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+ggsave(ggplot(res1 %>% filter(gene != "ENSMUSG00000030802"), aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE), size = 0.5) +
+    geom_text_repel(aes(label = genelabels)) +
+    ggtitle("Muscle") +
+    xlab("log2 fold change (KO/WT)") + 
+    ylab("-log10 adjusted p-value") +
+  ylim(0,40) +
+  xlim(-7.5,7.5) +
+    scale_color_manual(values = c("black","red")) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank()), filename = "BckdkGT_RNAseq_DEG_Muscle_volcano2.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+
+#Results by genotype - Testis
+res2 <- results(ddsHTSeq,
+                contrast = contraster(ddsHTSeq,
+                                      group1 = list(c("condition", "KO"), c("tissue", "Testis")),
+                                      group2 = list(c("condition", "WT"), c("tissue", "Testis"))))
+
+res2 <- res2 %>%
+  data.frame() %>%
+  rownames_to_column(var="gene") %>% 
+  filter(gene != "ENSMUSGNeoR") %>% 
+  as_tibble()
+res2 <- res2 %>% 
+  mutate(threshold_OE = padj < 0.05 & abs(log2FoldChange) >= 0.58)
+
+## Add all the gene symbols as a column from the grch38 table using bind_cols()
+res2 <- bind_cols(res2, symbol=musGS$gene_symbol[match(res2$gene, musGS$gene)])
+
+## Create an empty column to indicate which genes to label
+res2 <- res2 %>% mutate(genelabels = "")
+
+## Sort by padj values 
+res2 <- res2 %>% arrange(padj)
+
+## Populate the genelabels column with contents of the gene symbols column for the first 10 rows, i.e. the top 10 most significantly expressed genes
+res2$genelabels[1:10] <- as.character(res2$symbol[1:10])
+
+ggplot(res2, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE)) +
+    geom_text_repel(aes(label = ifelse(gene=="ENSMUSG00000030802","Bckdk",""))) +
+    ggtitle("Muscle") +
+    xlab("log2 fold change") + 
+    ylab("-log10 adjusted p-value") +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25))) 
+ggsave(ggplot(res2, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE), size = 0.5) +
+    geom_text_repel(aes(label = ifelse(gene=="ENSMUSG00000030802","Bckdk",""))) +
+    ggtitle("Testis") +
+    xlab("log2 fold change (KO/WT)") + 
+    ylab("-log10 adjusted p-value") +
+  ylim(0,40) +
+  xlim(-8,8) +
+    scale_color_manual(values = c("black","red")) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank()), filename = "BckdkGT_RNAseq_DEG_Testis_volcano1.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+ggsave(ggplot(res2 %>% filter, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE), size = 0.5) +
+    #geom_text_repel(aes(label = genelabels)) +
+      geom_text_repel(aes(label = genelabels, text.size=12)) +
+    ggtitle("Testis") +
+    xlab("log2 fold change (KO/WT)") + 
+    ylab("-log10 adjusted p-value") +
+  ylim(0,40) +
+  xlim(-7.5,7.5) +
+    scale_color_manual(values = c("black","red")) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank()), filename = "BckdkGT_RNAseq_DEG_Testis_volcano2.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+```
+
+
+```{r}
+# #Results by tissue - WT
+# res3 <- results(ddsHTSeq,
+#                 contrast = contraster(ddsHTSeq,
+#                                       group1 = list(c("condition", "WT"), c("tissue", "Muscle")),
+#                                       group2 = list(c("condition", "WT"), c("tissue", "Testis"))))
+# #Results by tissue - KO
+# res4 <- results(ddsHTSeq,
+#                 contrast = contraster(ddsHTSeq,
+#                                       group1 = list(c("condition", "KO"), c("tissue", "Muscle")),
+#                                       group2 = list(c("condition", "KO"), c("tissue", "Testis"))))
+
+keep <- rowSums(counts(ddsHTSeq)) > 10
+ddsHTSeq0 <- ddsHTSeq[keep,]
+
+vsd <- vst(ddsHTSeq0, blind=TRUE) %>% 
+  assay() %>% 
+  data.frame() %>% 
+  rownames_to_column(var="gene")
+
+vsd1 <- left_join(vsd, res1, "gene")
+write.table(vsd1, "BckdkGT_RNAseq_DESeq2_muscle_vsd_normalized.txt", sep = "\t", row.names = FALSE, quote = FALSE, col.names = TRUE)
+
+vsd2 <- left_join(vsd,res2,"gene")
+write.table(vsd2, "BckdkGT_RNAseq_DESeq2_testis_vsd_normalized.txt", sep = "\t", row.names = FALSE, quote = FALSE, col.names = TRUE)
+
+rld <- rlog(ddsHTSeq0, blind=TRUE) %>% 
+  assay() %>% 
+  data.frame() %>% 
+  rownames_to_column(var="gene")
+
+rld1 <- left_join(rld, res1, "gene")
+write.table(rld1, "BckdkGT_RNAseq_DESeq2_muscle_rlog_normalized.txt", sep = "\t", row.names = FALSE, quote = FALSE, col.names = TRUE)
+
+rld2 <- left_join(rld,res2,"gene")
+write.table(rld2, "BckdkGT_RNAseq_DESeq2_testis_rlog_normalized.txt", sep = "\t", row.names = FALSE, quote = FALSE, col.names = TRUE)
+
+normalized_counts <- counts(ddsHTSeq, normalized=T) %>% 
+                     data.frame() %>%
+                     rownames_to_column(var="gene") 
+normalized1 <- left_join(normalized_counts, res1, "gene")
+write.table(normalized1, "BckdkGT_RNAseq_DESeq2_muscle_deseq_normalized.txt", sep = "\t", row.names = FALSE, quote = FALSE, col.names = TRUE)
+
+normalized2 <- left_join(normalized_counts, res2, "gene")
+write.table(normalized1, "BckdkGT_RNAseq_DESeq2_testis_deseq_normalized.txt", sep = "\t", row.names = FALSE, quote = FALSE, col.names = TRUE)
+
+```
+## Plot vsd and rlog-normalized RNAseq values
+```{r}
+bckdk <- read.table("Snyder_Bckdk_RNAseq_Bckdk_CDS_expression.txt", header =  TRUE, stringsAsFactors = F)
+bckdk$gene <- factor(bckdk$gene,levels = c("Bckdk","NeoR","BckdkGT_CDS1","BckdkGT_CDS2"))
+bckdk$genotype <- factor(bckdk$genotype,levels = c("WT","Bckdk"))
+bckdk$condition <- factor(bckdk$condition,levels = c("WT_Muscle","KO_Muscle","WT_Testis","KO_Testis"))
+
+#All faceted
+ggsave(ggplot(bckdk %>% filter(gene != "BckdkGT_CDS2"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+  theme(title=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression", title = "Bckdk expression data") +
+  stat_compare_means(method = "wilcox.test", label = "p.format", size = 3) +
+    facet_wrap(~gene, ncol = 3, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_scRNAseq_Bckdk_CDS_expression.boxplot.png", width=8, height=4, units="in", dpi = 300, limitsize = FALSE)
+```
+
+
+```{r}
+#Bckdk
+ggsave(ggplot(bckdk %>% filter(gene == "Bckdk"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  #stat_compare_means(method = "t.test", label = "p.format", size = 3, label.y = 11) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_Bckdk_rlogexpression.boxplot.pdf", width=4, height=4, units="in")  
+
+#Bckdk_CDS1
+ggsave(ggplot(bckdk %>% filter(gene == "BckdkGT_CDS1"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(plot.title=element_blank(),axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  #stat_compare_means(method = "t.test", label = "p.format", size = 3, label.y = 8) +
+  coord_cartesian(ylim = c(0,8)) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_BckdkCDS1_rlogexpression.boxplot.pdf", width=4, height=4, units="in")  
+
+#NeoR
+ggsave(ggplot(bckdk %>% filter(gene == "NeoR"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(plot.title=element_blank(),axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  #stat_compare_means(method = "t.test", label = "p.format", size = 3, label.y = 8) +
+  coord_cartesian(ylim = c(0,8)) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_NeoR_rlogexpression.boxplot.pdf", width=4, height=4, units="in")  
+
+#Bckdk
+ggsave(ggplot(bckdk %>% filter(gene == "Bckdk"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  stat_compare_means(method = "wilcox.test", label = "p.format", size = 3, label.y = 11) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_Bckdk_rlogexpression_wilcoxon.boxplot.pdf", width=4, height=4, units="in")  
+
+#Bckdk_CDS1
+ggsave(ggplot(bckdk %>% filter(gene == "BckdkGT_CDS1"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(plot.title=element_blank(),axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  stat_compare_means(method = "wilcox.test", label = "p.format", size = 3, label.y = 8) +
+  coord_cartesian(ylim = c(0,8)) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_BckdkCDS1_rlogexpression_wilcoxon.boxplot.pdf", width=4, height=4, units="in")  
+
+#NeoR
+ggsave(ggplot(bckdk %>% filter(gene == "NeoR"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(plot.title=element_blank(),axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  stat_compare_means(method = "wilcox.test", label = "p.format", size = 3, label.y = 8) +
+  coord_cartesian(ylim = c(0,8)) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_NeoR_rlogexpression_wilcoxon.boxplot.pdf", width=4, height=4, units="in")  
+
+#Bckdk
+ggsave(ggplot(bckdk %>% filter(gene == "Bckdk"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  stat_compare_means(method = "t.test", label = "p.format", size = 3, label.y = 11) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_Bckdk_rlogexpression_ttest.boxplot.pdf", width=4, height=4, units="in")  
+
+#Bckdk_CDS1
+ggsave(ggplot(bckdk %>% filter(gene == "BckdkGT_CDS1"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(plot.title=element_blank(),axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  stat_compare_means(method = "t.test", label = "p.format", size = 3, label.y = 8) +
+  coord_cartesian(ylim = c(0,8)) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_BckdkCDS1_rlogexpression_ttest.boxplot.pdf", width=4, height=4, units="in")  
+
+#NeoR
+ggsave(ggplot(bckdk %>% filter(gene == "NeoR"), aes(x=tissue,y=rlog, fill=condition)) +
+  geom_boxplot(outlier.size = 0.7) +
+    theme_bw() +
+    theme_minimal() +
+  theme(plot.title=element_blank(),axis.title.x=element_blank(), axis.ticks.x=element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank(), panel.border = element_blank(), axis.line = element_line(colour = "black")) +
+  labs(x = "Tissue", y = "Normalized expression (rlog)") +
+  stat_compare_means(method = "t.test", label = "p.format", size = 3, label.y = 8) +
+  coord_cartesian(ylim = c(0,8)) +
+  facet_wrap(~gene, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = c("cadetblue1","darkgoldenrod1","deepskyblue","darkorange1")), filename = "Snyder_NeoR_rlogexpression_ttest.boxplot.pdf", width=4, height=4, units="in")  
+
+NeoR <- bckdk %>% filter(gene == "NeoR")
+
+# Calculate fold-change for each sample: Bckdk/WT within each tissue
+NeoR_fold_change <- data.frame(
+  tissue = NeoR_wt$tissue,
+  fold_change = NeoR_bckdk$rlog - NeoR_wt$rlog
+)
+
+# Perform a paired t-test comparing fold-change between Muscle and Testis
+muscle_fc <- NeoR_fold_change$fold_change[NeoR_fold_change$tissue == 'Muscle']
+testis_fc <- NeoR_fold_change$fold_change[NeoR_fold_change$tissue == 'Testis']
+
+# Perform t-test
+rlog_test_result <- t.test(muscle_fc, testis_fc)
+
+# Print the result of the t-test
+print(t_test_result)
+
+# Print the result of the t-test
+print(rlog_test_result)
+
+```
+
+```{r}
+##sc-RNAseq
+scRNA <- read.table("GSE112393_MergedAdultMouseST25_DGE2.txt", header = T, stringsAsFactors = F)
+scRNA
+```
+
+
+```{r}
+# # Pivot the data so that each Cell ID is a new column and expression values are in a long format
+# scRNA <- scRNA %>%
+#   pivot_longer(cols = -1,  # Exclude the first column (gene names)
+#                names_to = "cell_id", 
+#                values_to = "expression_value") %>%
+#   rename(gene_symbol = 1)  # Rename the first column to 'gene_symbol'
+# 
+# # Define the mapping table for type_id, origin, name, and color
+# cell_metadata <- tibble(
+#   type_id = c("ST5", "ST4", "ST6", "ST8", "ST9", "ST10", "ST11"),
+#   origin = c("Somatic", "Somatic", "Somatic", "Germ", "Germ", "Germ", "Germ"),
+#   name = c("Leydig", "Myoid", "Sertoi", "Spermatogonia", "Spermatocytes", "Round spermatids", "Elongating spermatids"),
+#   color = c("blue3", "cadetblue3", "darkslategray2", "mediumpurple4", "darkmagenta", "orange3", "goldenrod3")
+# )
+
+# # Mutate new columns: 'type_id', 'name', 'origin', 'color'
+# scRNA <- scRNA %>%
+#   mutate(
+#     type_id = str_extract(cell_id, "^ST\\d+"),  # Extract type_id (e.g., "ST4", "ST5", ...)
+#     type_id = factor(type_id, levels = cell_metadata$type_id),  # Ensure correct factor levels
+#   ) %>%
+#   left_join(cell_metadata, by = "type_id")  # Join with metadata for 'origin', 'name', and 'color'
+
+# Remove 0-count cells
+scRNA <- scRNA %>% filter(expression_value > 0)
+
+#Plot expression data
+scRNA$cell_type <- factor(scRNA$cell_type,levels = c("Leydig","Myoid","Sertoli","Spermatogonia","Spermatocytes","Round spermatids","Elongating spermatids"))
+ggsave(ggplot(scRNA, aes(x = cell_type, y = expression_value, fill = cell_type)) +
+    geom_violin(position = position_dodge(width = 0.9)) +
+#    geom_boxplot(outlier.shape = NA, position = position_dodge(width = 0.9), width = 0.1, aes(group = interaction(name, gene_symbol))) +
+    theme(axis.ticks.x = element_blank(), axis.text.x = element_blank(), panel.grid.major = element_blank(), panel.grid.minor = element_blank()) +
+    labs(x = "Cell Type", y = "Expression", title = "GSE112393 Murine Testis ST25 Expression") +
+    stat_summary(fun.y = median, geom = "pointrange", position = position_dodge(width = 0.9), size = 0.05) +
+    facet_wrap(~gene_symbol, ncol = 4, scales = "free_y") +
+    scale_fill_brewer(palette = "Set2"),
+  filename = "Snyder_scRNAseq_GSE112393_expression.violin.png", width = 12, height = 7, units = "in", dpi = 300, limitsize = FALSE
+)
+
+scRNA$cell_type %>% unique()
+
+Mloop.final %>% filter(Type != "LTR") %>% filter(Rloop.Status == "Pos")
+```
+
+```{r}
+### Revised script to use 'DGE.txt' as input
+
+# Load necessary libraries
+library(Seurat)
+library(dplyr)
+library(Matrix)
+library(gplots)
+
+### Load your count matrix from 'DGE.txt'
+dge_path <- "GSE112393_MergedAdultMouseST25_DGE2.txt"  # Path to your DGE file
+dgedata <- read.table(dge_path, row.names = 1, header = TRUE)
+dgedata
+```
+
+
+```{r}
+# Convert to matrix and ensure proper formatting
+dgedata <- as.matrix(dgedata)
+cat("Dimensions of the loaded data:", dim(dgedata), "\n")
+dgedata[1:5, 1:5]  # Print a preview of the data
+
+### Thresholds for gene filtering
+thres.nUMIperGene <- 20
+thres.nCellperGene <- 15
+
+nUMIperGene <- rowSums(dgedata)
+nCellperGene <- rowSums(dgedata > 0)
+
+cat("Threshold values:\n")
+cat("UMI per gene:", thres.nUMIperGene, "\n")
+cat("Cells per gene:", thres.nCellperGene, "\n")
+
+cat("Filtering genes...\n")
+gene1 <- rownames(dgedata)[nUMIperGene > thres.nUMIperGene & nCellperGene > thres.nCellperGene]
+cat("Number of genes after filtering:", length(gene1), "\n")
+
+### Include known genes of interest with low UMI/cell thresholds
+gene2 <- c(
+  "Ngf", "T", "Tbx20", "Tert", "Olig2", "Prl", "Hmx2", "Itgb6", "Mageb1",
+  "Neurod1", "Neurod2", "Ptchd4", "Prl6a1", "Fgf17", "Hpx", "Npy4r",
+  "Fgf6", "Foxf2", "Prokr2", "Sry", "Ccl3", "Prf1", "Pax8", "Dcx",
+  "Ly6g5c", "Ereg", "Pgr", "Sycp2l", "Prnd", "Cysltr1", "Pdf"
+)
+cat("Number of known genes of interest:", length(gene2), "\n")
+gene2 <- gene2[!gene2 %in% gene1]
+cat("Number of genes of interest added after filtering:", length(gene2), "\n")
+
+# Combine filtered and known genes
+genekeep <- unique(c(gene1, gene2))
+cat("Total genes kept:", length(genekeep), "\n")
+
+# Subset the data
+dgedata2 <- dgedata[genekeep, ]
+cat("Dimensions of filtered data:", dim(dgedata2), "\n")
+
+### Normalization, log-transformation, and setup for Seurat
+dge <- CreateSeuratObject(counts = dgedata2, project = "SingleCellAnalysis")
+dge <- NormalizeData(dge)
+dge <- ScaleData(dge)
+
+### Add mitochondrial percentage to metadata
+mito_genes <- grep("^mt-", rownames(dge), value = TRUE)
+dge["percent.mito"] <- PercentageFeatureSet(dge, features = mito_genes)
+
+### Perform PCA analysis
+dge <- RunPCA(dge, features = VariableFeatures(object = dge))
+cat("PCA complete.\n")
+
+# Save the filtered dataset
+saveRDS(dge, file = "Filtered_DGE_SeuratObject.rds")
+
+### Example downstream analyses (modify as needed):
+# Clustering
+dge <- FindNeighbors(dge, dims = 1:10)
+dge <- FindClusters(dge, resolution = 0.5)
+
+# t-SNE visualization
+dge <- RunTSNE(dge, dims = 1:10)
+
+# Plotting
+tsne_plot <- DimPlot(dge, reduction = "tsne", group.by = "seurat_clusters")
+print(tsne_plot)
+
+# Save the t-SNE plot
+pdf("DGE_tSNE.pdf")
+print(tsne_plot)
+dev.off()
+
+cat("Analysis complete. Output saved.")
+
+```
+##Try sc-transform
+```{r}
+#Load libraries
+library(Seurat)
+library(ggplot2)
+library(sctransform)
+library(vroom)
+library(Matrix)
+
+#Dataset obtained from: https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE112393
+
+##sc-RNAseq
+sc_attr <- read.table("GSE112393_MergedAdultMouseST25_PerCellAttributes.txt", header = F, stringsAsFactors = F)
+colnames(sc_attr) <- c('#CellBarcode','Dataset','CellType','nGene','nUMI','%MT','%ChrX','%ChrY','%Autosome','GiniAll',
+                       'GiniNon0','GiniHVG','nReads','nUMIVsnGene','nReadsVsnUMI','%AllCells_sumL/all',
+                       '%AllCells_G1S/all','%AllCells_S/all','%AllCells_G2M/all','%AllCells_M/all','%AllCells_MG1/all',
+                       '%ActiveCyclingCells_sumL/all','%ActiveCyclingCells_G1S/sumL','%ActiveCyclingCells_S/sumL',
+                       '%ActiveCyclingCells_G2M/sumL','%ActiveCyclingCells_M/sumL','%ActiveCyclingCells_MG1/sum')
+scRNA <- vroom("GSE112393_MergedAdultMouseST25_DGE2.txt")
+sc_attr 
+
+#normalized_data <- sctransform::vst(scRNA)$y
+#scRNA <- as(scRNA,"dgCMatrix")
+#seurat_object <- CreateSeuratObject(counts = scRNA)
+
+head(scRNA)
+gene1 <- scRNA[1:100,c(1:100)]
+gene1 <- gene1 %>% 
+  column_to_rownames(var = "gene_symbol")
+gene1 <- data.matrix(gene1)
+gene1
+gene1 <- gene1 %>% 
+  pivot_longer(cols = -gene_symbol, 
+               names_to = "cell_id", 
+               values_to = "count")
+gene1 <- gene1 %>% 
+   pivot_wider(names_from = gene_symbol, 
+              values_from = count)
+colnames(gene1) <- make.names(colnames(gene1))
+normalized_data <- sctransform::vst(gene1)$y
+normalized_df <- as.data.frame(normalized_data)
+normalized_df$gene_symbol <- rownames(normalized_data)
+rownames(normalized_df) <- NULL
+normalized_df <- normalized_df %>%
+  select(gene_symbol, everything())
+
+write.table(normalized_df, "GSE112393_MergedAdultMouseST25_normalized.txt", sep="\t", quote=F, col.names=T, row.names = F)
+dim(gene1)
+ggsave(ggplot(gene1, aes(x = X0610009L18Rik, y = X0610009O20Rik))+
+   geom_point(size=1.5) +
+   geom_smooth(method = "lm") +
+   theme(aspect.ratio=1) +
+   labs(title = "061009L18Rik-vs-061009020Rik scRNA raw counts") +
+   #ylim(.2,.6) +
+  #xlim(.2,.6) + 
+    stat_cor(method="spearman")
+   , filename = "GSE112393_twogenes_scatter4.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+
+
+```
+
+# Bckdk DESeq2 on muscle and testis separately
+```{r}
+directory <- "counts_Bckdk/"
+
+sampleFiles <- grep(".tsv",list.files(directory),value=TRUE)
+sampleName <- c("Testis-7651-KO","Muscle-7654-WT","Muscle-7696-WT","Muscle-7697-KO","Muscle-7699-WT",
+                     "Muscle-7823-KO","Muscle-7651-KO","Testis-7652-KO","Testis-7654-WT","Testis-7696-WT",
+                     "Testis-7697-KO","Testis-7699-WT")
+sampleCondition <- c("KO","WT","WT","KO","WT",
+                     "KO","KO","KO","WT","WT",
+                     "KO","WT")
+sampleTissue <- c("Testis","Muscle","Muscle","Muscle","Muscle",
+                     "Muscle","Muscle","Testis","Testis","Testis",
+                     "Testis","Testis")
+sampleTable <- data.frame(name = sampleName,
+                          fileName = sampleFiles,
+                          condition = sampleCondition,
+                          tissue = sampleTissue)
+sampleTable$condition <- factor(sampleTable$condition)
+
+
+#Muscle first
+sampleTable <- sampleTable %>% filter(tissue == "Muscle")
+ddsHTSeq <- DESeqDataSetFromHTSeqCount(sampleTable = sampleTable,
+                                       directory = directory,
+                                       design= ~ condition)
+ddsHTSeq <- DESeq(ddsHTSeq)
+keep <- rowSums(counts(ddsHTSeq)) > 10
+ddsHTSeq0 <- ddsHTSeq[keep,]
+#End Muscle
+
+#Convert Ensembl IDs to Gene Symbols
+musGS <- read.table("GRCm38.t2g.txt", header = FALSE, stringsAsFactors = FALSE)
+musGS.headers <- c("transcript","gene","gene_symbol")
+colnames(musGS) <- musGS.headers
+musGS <- musGS[,2:3] %>% unique() # Example data frame
+musGS$gene <- sub("\\..*", "", musGS$gene)
+
+#Results by genotype - Muscle
+res1 <- results(ddsHTSeq0)
+
+res1 <- res1 %>%
+  data.frame() %>%
+  rownames_to_column(var="gene") %>% 
+  filter(gene != "ENSMUSGNeoR") %>% 
+  as_tibble()
+res1 <- res1 %>% 
+  mutate(threshold_OE = padj < 0.05 & abs(log2FoldChange) >= 0.58)
+
+## Add all the gene symbols as a column from the grch38 table using bind_cols()
+res1 <- bind_cols(res1, symbol=musGS$gene_symbol[match(res1$gene, musGS$gene)])
+
+#Muscle first
+sampleTable <- sampleTable %>% filter(tissue == "Testis")
+ddsHTSeq <- DESeqDataSetFromHTSeqCount(sampleTable = sampleTable,
+                                       directory = directory,
+                                       design= ~ condition)
+ddsHTSeq <- DESeq(ddsHTSeq)
+keep <- rowSums(counts(ddsHTSeq)) > 10
+ddsHTSeq0 <- ddsHTSeq[keep,]
+#End Muscle
+
+#Results by genotype - Testis
+res2 <- results(ddsHTSeq0)
+
+res2 <- res2 %>%
+  data.frame() %>%
+  rownames_to_column(var="gene") %>% 
+  filter(gene != "ENSMUSGNeoR") %>% 
+  as_tibble()
+res2 <- res2 %>% 
+  mutate(threshold_OE = padj < 0.05 & abs(log2FoldChange) >= 0.58)
+
+## Add all the gene symbols as a column from the grch38 table using bind_cols()
+res1 <- bind_cols(res1, symbol=musGS$gene_symbol[match(res1$gene, musGS$gene)])
+
+res1
+res2
+```
+
+
+```{r}
+## Create an empty column to indicate which genes to label
+res1 <- res1 %>% mutate(genelabels = "")
+
+## Sort by padj values 
+res1 <- res1 %>% arrange(padj)
+
+## Populate the genelabels column with contents of the gene symbols column for the first 10 rows, i.e. the top 10 most significantly expressed genes
+res1$genelabels[1:10] <- as.character(res1$symbol[1:10])
+
+ggplot(res1, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE)) +
+    geom_text_repel(aes(label = ifelse(gene=="ENSMUSG00000030802","Bckdk",""))) +
+    ggtitle("Muscle") +
+    xlab("log2 fold change") + 
+    ylab("-log10 adjusted p-value") +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)))
+ggsave(ggplot(res1, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE), size = 0.5) +
+    geom_text_repel(aes(label = ifelse(gene=="ENSMUSG00000030802","Bckdk",""))) +
+    ggtitle("Muscle") +
+    xlab("log2 fold change (KO/WT)") + 
+    ylab("-log10 adjusted p-value") +
+  ylim(0,180) +
+  xlim(-8,8) +
+    scale_color_manual(values = c("black","red")) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank()), filename = "BckdkGT_RNAseq_DEG_Muscle_volcano1.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+ggsave(ggplot(res1 %>% filter(gene != "ENSMUSG00000030802"), aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE), size = 0.5) +
+    geom_text_repel(aes(label = genelabels)) +
+    ggtitle("Muscle") +
+    xlab("log2 fold change (KO/WT)") + 
+    ylab("-log10 adjusted p-value") +
+  ylim(0,40) +
+  xlim(-7.5,7.5) +
+    scale_color_manual(values = c("black","red")) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank()), filename = "BckdkGT_RNAseq_DEG_Muscle_volcano2.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+
+#Results by genotype - Testis
+res2 <- results(ddsHTSeq,
+                contrast = contraster(ddsHTSeq,
+                                      group1 = list(c("condition", "KO"), c("tissue", "Testis")),
+                                      group2 = list(c("condition", "WT"), c("tissue", "Testis"))))
+
+res2 <- res2 %>%
+  data.frame() %>%
+  rownames_to_column(var="gene") %>% 
+  filter(gene != "ENSMUSGNeoR") %>% 
+  as_tibble()
+res2 <- res2 %>% 
+  mutate(threshold_OE = padj < 0.05 & abs(log2FoldChange) >= 0.58)
+
+## Add all the gene symbols as a column from the grch38 table using bind_cols()
+res2 <- bind_cols(res2, symbol=musGS$gene_symbol[match(res2$gene, musGS$gene)])
+
+## Create an empty column to indicate which genes to label
+res2 <- res2 %>% mutate(genelabels = "")
+
+## Sort by padj values 
+res2 <- res2 %>% arrange(padj)
+
+## Populate the genelabels column with contents of the gene symbols column for the first 10 rows, i.e. the top 10 most significantly expressed genes
+res2$genelabels[1:10] <- as.character(res2$symbol[1:10])
+
+ggplot(res2, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE)) +
+    geom_text_repel(aes(label = ifelse(gene=="ENSMUSG00000030802","Bckdk",""))) +
+    ggtitle("Muscle") +
+    xlab("log2 fold change") + 
+    ylab("-log10 adjusted p-value") +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25))) 
+ggsave(ggplot(res2, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE), size = 0.5) +
+    geom_text_repel(aes(label = ifelse(gene=="ENSMUSG00000030802","Bckdk",""))) +
+    ggtitle("Testis") +
+    xlab("log2 fold change (KO/WT)") + 
+    ylab("-log10 adjusted p-value") +
+  ylim(0,40) +
+  xlim(-8,8) +
+    scale_color_manual(values = c("black","red")) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank()), filename = "BckdkGT_RNAseq_DEG_Testis_volcano1.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+ggsave(ggplot(res2 %>% filter, aes(x = log2FoldChange, y = -log10(padj))) +
+    geom_point(aes(colour = threshold_OE), size = 0.5) +
+    #geom_text_repel(aes(label = genelabels)) +
+      geom_text_repel(aes(label = genelabels, text.size=12)) +
+    ggtitle("Testis") +
+    xlab("log2 fold change (KO/WT)") + 
+    ylab("-log10 adjusted p-value") +
+  ylim(0,40) +
+  xlim(-7.5,7.5) +
+    scale_color_manual(values = c("black","red")) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = rel(1.5), hjust = 0.5),
+          axis.title = element_text(size = rel(1.25)),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank()), filename = "BckdkGT_RNAseq_DEG_Testis_volcano2.png", width=6, height=6, units="in", dpi = 300, limitsize = FALSE)
+```
+##Test Seurat
+```{r}
+library(Seurat)
+library(tidyverse)
+library(ggplot2)
+library(sctransform)
+library(vroom)
+
+pbmc <- readRDS(file = "../public_datasets/hep_harmony_annotated.RDS")
+
+ggsave(DimPlot(pbmc, reduction = "umap"),filename = "GSE185477_scRNAseq_hep_UMAP.overall.pdf", width = 8, height = 6, units = "in")
+table(Idents(pbmc))
+prop.table(table(Idents(pbmc)))
+
+WhichCells(pbmc, idents = "PP2")
+
+nk.raw.data <- as.matrix(GetAssayData(pbmc, slot = "counts")[, WhichCells(pbmc, ident = "PP2")])
+
+# Can I create a Seurat object based on expression of a feature or value in object metadata?
+subset(pbmc, subset = PP2 > 1)
+cluster.averages <- AverageExpression(pbmc, return.seurat = TRUE, add.ident = "PP2")
+DoHeatmap(cluster.averages, features = unlist(TopFeatures(pbmc[["pca"]], balanced = TRUE)), size = 3, 
+    draw.lines = FALSE)
+
+features <- c("RBP4","TTR","ATF4","ATF5","ATF3","CEBPA","CEBPB","CEBPG","DDIT3")
+ggsave(RidgePlot(pbmc, features = features, ncol = 2),filename = "GSE185477_scRNAseq_hep_ridgeplot.4genes.pdf", width = 8, height = 8, units = "in")
+ggsave(VlnPlot(pbmc, features = features, pt.size = 0, ncol = 2) 
+#         stat_compare_means(method = "anova", label.y = max(sct_long$Expression)) +  # ANOVA test
+#    stat_compare_means(method = "wilcox.test", label = "p.signif")   # Pairwise Wilcoxon tests
+      ,filename = "GSE185477_scRNAseq_hep_violinplot.4genes.pdf", width = 7, height = 12, units = "in")
+ggsave(FeaturePlot(pbmc, features = features),filename = "GSE185477_scRNAseq_hep_featureplot.4genes.pdf", width = 12, height = 10, units = "in")
+ggsave(DotPlot(pbmc, features = features) + RotatedAxis(),filename = "GSE185477_scRNAseq_hep_dotplot.4genes.pdf", width = 12, height = 6, units = "in")
+
+FeaturePlot(pbmc, features = "RBP4")
+FeaturePlot(pbmc, features = "RBP4", min.cutoff = 1, max.cutoff = 3)
+FeaturePlot(pbmc, features = "TTR")
+FeaturePlot(pbmc, features = "TTR", min.cutoff = 1, max.cutoff = 3)
+FeaturePlot(pbmc, features = c("RBP4", "TTR"), min.cutoff = "q10", max.cutoff = "q90")
+FeaturePlot(pbmc, features = c("RBP4", "TTR"), blend = TRUE)
+FeaturePlot(pbmc, features = "CEBPA")
+FeaturePlot(pbmc, features = "CEBPA", min.cutoff = 1, max.cutoff = 3)
+FeaturePlot(pbmc, features = "CEBPB")
+FeaturePlot(pbmc, features = "CEBPB", min.cutoff = 1, max.cutoff = 3)
+FeaturePlot(pbmc, features = "CEBPG")
+FeaturePlot(pbmc, features = "CEBPG", min.cutoff = 1, max.cutoff = 3)
+ggsave(FeaturePlot(pbmc, features = c("RBP4","TTR"), blend = TRUE),filename = "GSE185477_scRNAseq_hep_featureplot.RBP4-TTR.v2.pdf", width = 20, height = 6, units = "in")
+FeaturePlot(pbmc, features = c("RBP4","TTR"), min.cutoff = 1, max.cutoff = 3, blend = TRUE)
+man(Seurat)
+
+###
+library(patchwork)
+
+# Create the feature plots
+p <- FeaturePlot(pbmc, 
+                features = c("RBP4", "TTR"), 
+                blend = TRUE,
+                combine = FALSE)
+
+# Modify colors of the individual plots
+p[[1]] <- p[[1]] + scale_color_gradient(low = "grey90", high = "blue")
+p[[2]] <- p[[2]] + scale_color_gradient(low = "grey90", high = "magenta")
+# The third plot is the blended one
+
+# Combine and save using patchwork
+combined_plot <- p[[1]] + p[[2]] + p[[3]]
+ggsave(combined_plot, 
+       filename = "GSE185477_scRNAseq_hep_featureplot.RBP4-TTR.v2.pdf", 
+       width = 12, height = 4, units = "in")
+###
+
+ggsave(FeaturePlot(pbmc, features = "RBP4"),filename = "GSE185477_scRNAseq_hep_featureplot.RBP4.pdf", width = 8, height = 6, units = "in")
+ggsave(FeaturePlot(pbmc, features = "TTR"),filename = "GSE185477_scRNAseq_hep_featureplot.TTR.pdf", width = 8, height = 6, units = "in")
+ggsave(FeaturePlot(pbmc, features = "ATF4"),filename = "GSE185477_scRNAseq_hep_featureplot.ATF4.pdf", width = 8, height = 6, units = "in")
+ggsave(FeaturePlot(pbmc, features = "ATF5"),filename = "GSE185477_scRNAseq_hep_featureplot.ATF5.pdf", width = 8, height = 6, units = "in")
+ggsave(FeaturePlot(pbmc, features = "CEBPA"),filename = "GSE185477_scRNAseq_hep_featureplot.CEBPA.pdf", width = 8, height = 6, units = "in")
+ggsave(FeaturePlot(pbmc, features = "CEBPB"),filename = "GSE185477_scRNAseq_hep_featureplot.CEBPB.pdf", width = 8, height = 6, units = "in")
+ggsave(FeaturePlot(pbmc, features = "CEBPG"),filename = "GSE185477_scRNAseq_hep_featureplot.CEPBG.pdf", width = 8, height = 6, units = "in")
+
+
+```
+
+##Test GSE112393 matrix-converted-to-Seurat Object
+```{r}
+pbmc <- readRDS(file = "GSE112393_MergedAdultMouseST25_DGE_normalized.Rds")
+
+# Verify metadata alignment
+head(pbmc@meta.data)
+```
+
+
+```{r}
+# Read the per-cell attributes file into R
+cell_attributes <- read.delim("GSE112393_MergedAdultMouseST25_PerCellAttributes.txt", skip = 3, header = TRUE, sep = "\t")
+
+# Inspect the data
+head(cell_attributes)
+# Ensure the cell barcodes from metadata match column names of the Seurat object
+sum(cell_attributes$CellBarcode %in% colnames(pbmc))
+# Set cell barcodes as row names in metadata
+rownames(cell_attributes) <- cell_attributes$CellBarcode
+# Subset metadata to include only cells present in the Seurat object
+cell_attributes <- cell_attributes[colnames(pbmc), ]
+# Add metadata
+pbmc <- AddMetaData(pbmc, metadata = cell_attributes)
+
+# Normalize the data (if not already done)
+pbmc <- NormalizeData(pbmc)
+
+# Scale the data, and regress out cell type if desired
+pbmc <- ScaleData(pbmc, vars.to.regress = "CellType")
+table(pbmc@meta.data$CellType)
+# Perform PCA
+pbmc <- RunPCA(pbmc)
+head(pbmc@meta.data)
+pbmc@meta.data %>% group_by(CellType) %>% tally() %>% ungroup()
+```
+
+
+```{r}
+# Perform UMAP for visualization
+pbmc <- RunUMAP(pbmc, dims = 1:20)
+DimPlot(pbmc, reduction = "umap", group.by = "CellType")
+
+# Now you should be able to plot the UMAP
+
+DimPlot(pbmc, reduction = "umap")
+table(Idents(pbmc))
+prop.table(table(Idents(pbmc)))
+
+WhichCells(pbmc, idents = "INT2")
+
+nk.raw.data <- as.matrix(GetAssayData(pbmc, slot = "counts")[, WhichCells(pbmc, ident = "PP1")])
+
+# Can I create a Seurat object based on expression of a feature or value in object metadata?
+subset(pbmc, subset = Leydig > 1)
+cluster.averages <- AverageExpression(pbmc, return.seurat = TRUE, add.ident = "Leydig")
+DoHeatmap(cluster.averages, features = unlist(TopFeatures(pbmc[["pca"]], balanced = TRUE)), size = 3, 
+    draw.lines = FALSE)
+
+features <- c("Bcat1","Bcat2","Bckdha","Bckdhb","Bckdk","Dbt","Ppm1k",
+              "Slc25a44","Slc38a9","Slc3a1","Slc7a1","Slc7a5","Slc7a9")
+
+#Genes for grant proposal only
+features <- c("Slc7a5","Slc25a44","Bcat1","Bcat2","Bckdha","Bckdhb","Dbt","Ppm1k","Slc38a9")
+RidgePlot(pbmc, features = "Bckdk", group.by = "CellType", ncol = 2, assay = "SCT")
+VlnPlot(pbmc, features = "Bckdk", group.by = "CellType", assay = "SCT")
+VlnPlot(pbmc, features = "Bckdk", group.by = "CellType")
+
+DotPlot(pbmc, features = features, group.by = "CellType", assay = "SCT") + RotatedAxis()
+
+FeaturePlot(pbmc, features = "Bckdk")
+FeaturePlot(pbmc, features = "Bckdk", min.cutoff = 1, max.cutoff = 3)
+FeaturePlot(pbmc, features = "Ttr")
+FeaturePlot(pbmc, features = "Ttr", min.cutoff = 1, max.cutoff = 3)
+FeaturePlot(pbmc, features = c("Rbp4", "Ttr"), min.cutoff = "q10", max.cutoff = "q90")
+FeaturePlot(pbmc, features = c("Rbp4", "Ttr"), blend = TRUE)
+FeaturePlot(pbmc, features = c("Rbp4","Ttr"), min.cutoff = 1, max.cutoff = 3, blend = TRUE)
+
+pbmc.no.umap <- pbmc
+pbmc.no.umap[["umap"]] <- NULL
+DimPlot(pbmc.no.umap) + RotatedAxis()
+
+
+LayerData(pbmc, assay = "RNA", layer = "pca")
+head(scale.data(pbmc))
+pbmc[["SCT"]]@counts
+pbmc[["SCT"]]@data
+pbmc[["SCT"]]@scale.data
+ElbowPlot(pbmc, ndims = 50)
+
+# Define genes and cell types of interest
+genes <- c("Bcat1","Bcat2","Bckdha","Bckdhb","Bckdk","Dbt","Ppm1k",
+           "Slc25a44","Slc38a9","Slc3a1","Slc7a1","Slc7a5","Slc7a9")
+
+
+# genes only for grant proposal
+genes <- c("Slc7a5","Slc25a44","Bcat1","Bcat2","Bckdha","Bckdhb","Dbt","Ppm1k","Slc38a9")
+# genes only for Bckdk manuscript revisions
+genes <- c("Slc25a44","Slc7a5","Bcat1","Bcat2","Bckdha","Bckdhb","Dbt","Ppm1k","Bckdk")
+genes <- c("Bckdk","Ppm1k","Dbt","Bckdhb","Bckdha","Bcat2","Bcat1","Slc7a5","Slc25a44")
+cell_types <- c("InnateLymph","Macrophage","Endothelial","Leydig","Myoid","Sertoli","SPG","Scytes","STids","Elongating")
+
+# Extract metadata and subset for selected cell types
+meta_data <- pbmc@meta.data
+meta_data <- meta_data[meta_data$CellType %in% cell_types, ]
+
+# Extract normalized expression values from SCT slot
+sct_data <- as.data.frame(pbmc[["SCT"]]@data[genes, rownames(meta_data)])
+
+# Transpose and reshape the data
+library(reshape2) # For melting data frame
+sct_data$gene <- rownames(sct_data)
+sct_long <- melt(sct_data, id.vars = "gene", variable.name = "CellBarcode", value.name = "Expression")
+
+# Add cell type annotations
+sct_long$CellType <- meta_data[sct_long$CellBarcode, "CellType"]
+
+# Rename specific cell types
+sct_long$CellType <- recode(sct_long$CellType,
+                            "InnateLymph" = "InnateLymphoid",
+                            "SPG" = "Spermatogonia",
+                            "Scytes" = "Spermatocytes",
+                            "STids" = "Round spermatids",
+                            "Elongating" = "Elongating spermatids")
+
+
+# Load necessary package
+library(ggpubr)  # Required for stat_compare_means()
+library(rstatix)
+
+# Define output directory
+output_dir <- "violin_plots_nozero/"
+dir.create(output_dir, showWarnings = FALSE)  # Create directory if it doesn't exist
+
+# Define fixed colors for each cell type
+cell_type_colors <- c(
+  "Leydig" = "#66C2A5",  # Blue
+  "Myoid" = "#FC8D62",   # Orange
+  "Sertoli" = "#8DA0CB", # Green
+  "Spermatogonia" = "#E78AC3", # Red
+  "Spermatocytes" = "#A6D854", # Purple
+  "Round spermatids" = "#FFD92F", # Brown
+  "Elongating spermatids" = "#E5C494"  # Pink
+  )
+  
+# Loop through each gene and generate a separate plot
+for (g in unique(sct_long_filtered$gene)) {
+  p <- ggplot(subset(sct_long_filtered, gene == g), aes(x = CellType, y = Expression, fill = CellType)) +
+    geom_violin(position = position_dodge(width = 0.9)) +
+    #stat_compare_means(method = "anova", label.y = max(sct_long$Expression)) +  # ANOVA test
+    #stat_compare_means(method = "wilcox.test", label = "p.signif", 
+    #                   comparisons = combn(unique(sct_long$CellType), 2, simplify = FALSE)) +  # Pairwise Wilcoxon tests
+    theme_bw() +
+    theme_minimal() +
+    theme(plot.title = element_blank(), 
+          axis.title.x = element_blank(), 
+          axis.ticks.x = element_blank(), 
+          panel.grid.major = element_blank(), 
+          panel.grid.minor = element_blank(), 
+          panel.border = element_blank(), 
+          axis.line = element_line(colour = "black"),
+          legend.position = "none",  # Remove legend
+          axis.text.x = element_text(angle = 45, hjust = 1)) +  # Rotate x-axis labels
+    labs(x = "Cell Type", y = "Normalized Expression", title = paste(g, "Expression")) +
+    scale_fill_manual(values = cell_type_colors)
+
+  # Save each plot as a separate PDF
+  ggsave(filename = paste0(output_dir, g, "_nozero_violin.pdf"), plot = p, width = 5, height = 4, units = "in")
+}
+
+
+#genes <- c("Bckdhb","Bckdha","Dbt","Ppm1k","Slc38a9","Slc7a5","Slc25a44","Bcat1","Bcat2","Bckdha","Bckdhb")
+#genes <- c("Slc38a9","Ppm1k","Bckdk","Dbt","Bckdhb","Bckdha","Bcat2","Bcat1","Slc25a44","Slc7a5")
+#cell_types <- c("Leydig","Myoid","Sertoli","Spermatogonia","Spermatocytes","Round spermatids","Elongating spermatids")
+pbmc_subset <- subset(pbmc, subset = CellType %in% cell_types)
+
+# Reorder the CellType factor levels in the metadata
+pbmc_subset$CellType <- factor(pbmc_subset$CellType, levels = cell_types)
+dotplot <- DotPlot(pbmc_subset, features = genes, group.by = "CellType", assay = "SCT") +
+         RotatedAxis() +
+         coord_flip() +
+  theme(axis.title.x = element_blank(), axis.title.y = element_blank())
+ggsave("GSE112393_normalized_expression_dotplot.pdf", plot = dotplot, height = 4, width = 5) 
+
+
+###Revised dot plot for revised Bckdk manuscript
+pbmc_subset <- subset(pbmc, subset = CellType %in% cell_types)
+# Reorder the CellType factor levels in the metadata
+pbmc_subset$CellType <- factor(pbmc_subset$CellType, levels = cell_types)
+# Rename specific cell types
+pbmc_subset$CellType <- recode(pbmc_subset$CellType,
+                            "InnateLymph" = "InnateLymphoid",
+                            "SPG" = "Spermatogonia",
+                            "Scytes" = "Spermatocytes",
+                            "STids" = "Round spermatids",
+                            "Elongating" = "Elongating spermatids")
+dotplot <- DotPlot(pbmc_subset, features = genes, group.by = "CellType", assay = "SCT") +
+         RotatedAxis() +
+         coord_flip() +
+  theme(axis.title.x = element_blank(), axis.title.y = element_blank())
+ggsave("GSE112393_normalized_expression_dotplot-v2.pdf", plot = dotplot, height = 4.1, width = 5.5)
+```
+
